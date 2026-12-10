@@ -152,7 +152,19 @@ final class Admin
             $this->plugin->json(['ok' => true, 'slug' => $created, 'rows' => $this->board->rows($slug)]);
             return;
         }
-        $this->plugin->redirect($this->plugin->adminUrl('/sections/' . rawurlencode($slug) . '?created=' . rawurlencode($created)));
+        $this->plugin->redirect(self::sectionUrl($this->plugin, $slug, '?created=' . rawurlencode($created)));
+    }
+
+    /**
+     * Адрес доски раздела в админке. Slug раздела вложенный («equipment/accessories»), поэтому кодируется
+     * каждый сегмент отдельно: «/» остаётся «/». Целиком через rawurlencode получилось бы «%2F», а Apache
+     * отвечает на такой путь 404 ещё до PHP (AllowEncodedSlashes выключен).
+     */
+    public static function sectionUrl(PluginContext $plugin, string $slug, string $suffix = ''): string
+    {
+        $path = implode('/', array_map('rawurlencode', explode('/', trim($slug, '/'))));
+
+        return $plugin->adminUrl('/sections/' . $path) . $suffix;
     }
 
     public function sectionPublish(PluginRequest $request): void

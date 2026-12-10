@@ -78,7 +78,7 @@ $e = static fn(mixed $v): string => PluginContext::e($v);
             Перетаскивайте карточки внутри ряда и между рядами.
         </p>
         <?php if (!empty($created)): ?>
-            <p class="mc-note">Создана страница <code><?= $e($created) ?></code>.</p>
+            <p class="mc-note">Создана страница <a class="mc-link" href="/admin-panel/pages/<?= $e($created) ?>"><code><?= $e($created) ?></code></a> (черновик).</p>
         <?php endif; ?>
 
         <div

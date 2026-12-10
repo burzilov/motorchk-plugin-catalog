@@ -79,7 +79,7 @@ function capture(callable $fn, string $method = 'GET', array $post = [], array $
 {
     $_SERVER['REQUEST_METHOD'] = strtoupper($method);
     $_SERVER['HTTP_HOST'] = 'catalog.test';
-    $_SERVER['HTTP_ACCEPT'] = 'application/json';
+    $_SERVER['HTTP_ACCEPT'] = $GLOBALS['test_accept'] ?? 'application/json';
     $_POST = $post;
     $_GET = [];
     $_FILES = $files;
@@ -412,6 +412,31 @@ try {
         check(!is_file($site . '/media/' . $routeFree) && is_file($site . '/media/' . $routeKeep), 'маршрут: файлы на диске');
         check(!in_array($routeFree, array_column($json['images'] ?? [], 'path'), true), 'маршрут: images без удалённых');
     }
+
+    // создание страницы в разделе: адрес возврата без %2F (Apache отвечает на него 404)
+    $backUrl = Catalog\Admin::sectionUrl($ctx, 'catalog/widgets', '?created=' . rawurlencode('catalog/widgets/via-form'));
+    check(
+        $backUrl === '/admin-panel/plugins/catalog/sections/catalog/widgets?created=catalog%2Fwidgets%2Fvia-form',
+        'создание: адрес возврата — «/» в пути раздела не кодируется',
+        $backUrl
+    );
+    check(!str_contains(explode('?', $backUrl)[0], '%2F'), 'создание: в пути нет %2F');
+    check(
+        Catalog\Admin::sectionUrl($ctx, '/catalog/a b/') === '/admin-panel/plugins/catalog/sections/catalog/a%20b',
+        'sectionUrl: сегменты кодируются по отдельности, края обрезаются'
+    );
+    $GLOBALS['test_accept'] = 'text/html';
+    [$st] = capture(static function () use ($config): void {
+        (new AdminRouter($config))->dispatchAdmin('/admin-panel/plugins/catalog/sections/catalog/widgets/create');
+    }, 'POST', ['_csrf' => $token, 'title' => 'Via Form', 'leaf_slug' => 'via-form', 'group' => '0']);
+    unset($GLOBALS['test_accept']);
+    check($st === 302, 'создание через форму → редирект 302', (string) $st);
+    check(is_file($site . '/content/catalog/widgets/via-form.md'), 'создание через форму: страница создана');
+    [$st, $body] = capture(static function () use ($config): void {
+        $_GET = ['created' => 'catalog/widgets/via-form'];
+        (new AdminRouter($config))->dispatchAdmin('/admin-panel/plugins/catalog/sections/catalog/widgets');
+    });
+    check($st === 200, 'доска после создания → 200');
 
 } finally {
     rm($site);
