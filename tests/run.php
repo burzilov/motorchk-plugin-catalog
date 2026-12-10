@@ -231,6 +231,63 @@ try {
         check(is_file($site . '/media/' . Catalog\Gallery::thumbPath($item['path'])), 'sm webp exists');
     }
 
+    // подгонка под квадрат дополнением прозрачными полями (не обрезкой): 200×100 → квадрат, поля сверху/снизу прозрачные, фото целиком
+    if ($caps !== null) {
+        $wide = $site . '/tmp-wide.png';
+        $mk = imagecreatetruecolor(200, 100);
+        imagealphablending($mk, false);
+        imagesavealpha($mk, true);
+        imagefilledrectangle($mk, 0, 0, 199, 99, imagecolorallocatealpha($mk, 255, 0, 0, 0));
+        // прозрачная «дырка» в самом исходнике — должна остаться прозрачной
+        imagefilledrectangle($mk, 90, 40, 109, 59, imagecolorallocatealpha($mk, 0, 0, 0, 127));
+        imagepng($mk, $wide);
+        $padDir = $site . '/pad-out';
+        $alphaAt = static function (string $file, float $fx, float $fy): array {
+            $im = imagecreatefromwebp($file);
+            $c = imagecolorat($im, (int) round($fx * (imagesx($im) - 1)), (int) round($fy * (imagesy($im) - 1)));
+
+            return [imagesx($im), imagesy($im), ($c >> 16) & 255, ($c >> 8) & 255, $c & 255, ($c >> 24) & 127];
+        };
+        $checkPad = static function (string $label, array $paths) use ($alphaAt): void {
+            foreach (['large' => 400, 'small' => 100] as $kind => $size) {
+                $corner = $alphaAt($paths[$kind], 0.01, 0.01);
+                $topMid = $alphaAt($paths[$kind], 0.5, 0.02);
+                $bottomMid = $alphaAt($paths[$kind], 0.5, 0.98);
+                $leftEdge = $alphaAt($paths[$kind], 0.01, 0.5);
+                $rightEdge = $alphaAt($paths[$kind], 0.99, 0.5);
+                $inPic = $alphaAt($paths[$kind], 0.25, 0.5);
+                $hole = $alphaAt($paths[$kind], 0.5, 0.5);
+                check($corner[0] === $size && $corner[1] === $size, "$label $kind: кадр квадратный {$size}×{$size}", $corner[0] . 'x' . $corner[1]);
+                check($corner[5] === 127 && $topMid[5] === 127 && $bottomMid[5] === 127, "$label $kind: поля сверху и снизу полностью прозрачные (alpha 127)", json_encode([$corner, $topMid, $bottomMid]));
+                check($leftEdge[5] === 0 && $rightEdge[5] === 0 && $leftEdge[2] > 240 && $rightEdge[2] > 240 && $leftEdge[3] < 15 && $rightEdge[3] < 15,
+                    "$label $kind: левый и правый края — само фото (ничего не обрезано)", json_encode([$leftEdge, $rightEdge]));
+                check($inPic[5] === 0 && $inPic[2] > 240 && $inPic[3] < 15, "$label $kind: внутри фото непрозрачный красный", json_encode($inPic));
+                check($hole[5] >= 120, "$label $kind: прозрачность исходника сохранена", json_encode($hole));
+            }
+        };
+        $checkPad('по умолчанию (' . $caps['driver'] . ')', Catalog\ImageProcessor::convertToWebpPair($wide, $padDir, 'wide', ['large' => 400, 'small' => 100, 'quality' => 90]));
+        $magick = null;
+        foreach (['magick', 'convert'] as $bin) {
+            $o = [];
+            $rc = 0;
+            exec('command -v ' . $bin . ' 2>/dev/null', $o, $rc);
+            if ($rc === 0 && isset($o[0])) {
+                $magick = $o[0];
+                break;
+            }
+        }
+        if ($magick !== null && $caps['driver'] === 'gd') {
+            $m = new ReflectionMethod(Catalog\ImageProcessor::class, 'magickFitSquareWebp');
+            if (!is_dir($padDir)) {
+                mkdir($padDir, 0775, true);
+            }
+            $mp = ['large' => $padDir . '/magick.webp', 'small' => $padDir . '/magick-sm.webp'];
+            $m->invoke(null, $magick, $wide, $mp['large'], 400, 90);
+            $m->invoke(null, $magick, $wide, $mp['small'], 100, 90);
+            $checkPad('ImageMagick', $mp);
+        }
+    }
+
     // section board layout
     $board = new Catalog\SectionBoard($ctx);
     $rows = $board->rows('catalog/widgets');
