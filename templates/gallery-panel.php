@@ -24,6 +24,9 @@
                 Загрузить
                 <input type="file" accept="image/jpeg,image/png,image/webp,image/gif" hidden data-catalog-upload multiple>
             </label>
+            <?php if (!empty($cloneUrl)): ?>
+                <button type="button" class="mc-btn mc-btn--quiet" data-catalog-clone-page data-clone-url="<?= PluginContext::e($cloneUrl) ?>" data-title="<?= PluginContext::e($pageTitle) ?>">Клонировать…</button>
+            <?php endif; ?>
             <span class="mc-muted" data-catalog-status role="status"></span>
         </div>
     <?php endif; ?>

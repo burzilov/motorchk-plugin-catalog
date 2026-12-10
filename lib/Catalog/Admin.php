@@ -100,6 +100,10 @@ final class Admin
             'section_slug' => $slug,
             'section_meta' => $section,
             'rows' => $this->board->rows($slug),
+            'rows_meta' => $this->board->rowsMeta($slug),
+            'series_options' => $this->seriesOptions(),
+            'languages' => $this->languages($slug),
+            'section_page' => $this->plugin->pages()->load($slug) !== null,
             'created' => $request->query('created'),
             'saved' => $request->query('saved') === '1',
         ], [
@@ -124,7 +128,11 @@ final class Admin
             $this->plugin->jsonError('Некорректная раскладка');
             return;
         }
-        $this->board->applyLayout($slug, $layout);
+        $groups = $request->input('groups');
+        if (is_string($groups)) {
+            $groups = json_decode($groups, true);
+        }
+        $this->board->applyLayout($slug, $layout, is_array($groups) ? array_values($groups) : null);
         $this->plugin->json(['ok' => true, 'rows' => $this->board->rows($slug)]);
     }
 
@@ -153,6 +161,112 @@ final class Admin
             return;
         }
         $this->plugin->redirect(self::sectionUrl($this->plugin, $slug, '?created=' . rawurlencode($created)));
+    }
+
+    /** POST /sections/{slug}/clone — копия изделия (source, title, leaf_slug, title_en). */
+    public function sectionClone(PluginRequest $request): void
+    {
+        $slug = rawurldecode((string) $request->param('slug'));
+        if ($this->settings->section($slug) === null) {
+            $this->plugin->jsonError('Раздел не найден', 404);
+            return;
+        }
+        try {
+            $created = $this->board->clonePage(
+                $slug,
+                (string) $request->input('source', ''),
+                (string) $request->input('title', ''),
+                (string) $request->input('leaf_slug', ''),
+                (string) $request->input('title_en', ''),
+            );
+        } catch (\Throwable $e) {
+            $this->plugin->jsonError($e->getMessage(), 422);
+            return;
+        }
+        $this->plugin->json([
+            'ok' => true,
+            'slug' => $created,
+            'edit_url' => '/admin-panel/pages/' . implode('/', array_map('rawurlencode', explode('/', $created))),
+            'board_url' => self::sectionUrl($this->plugin, $slug, '?created=' . rawurlencode($created)),
+        ]);
+    }
+
+    /** POST /sections/{slug}/row — серия и заголовок ряда (group, series, title[язык]). */
+    public function sectionRow(PluginRequest $request): void
+    {
+        $slug = rawurldecode((string) $request->param('slug'));
+        if ($this->settings->section($slug) === null) {
+            $this->plugin->jsonError('Раздел не найден', 404);
+            return;
+        }
+        $group = (string) $request->input('group', '');
+        $title = $request->input('title', []);
+        try {
+            if (!ctype_digit($group)) {
+                throw new \InvalidArgumentException('Некорректный номер ряда');
+            }
+            $rows = $this->board->saveRow($slug, (int) $group, (string) $request->input('series', ''), is_array($title) ? $title : []);
+        } catch (\Throwable $e) {
+            $this->plugin->jsonError($e->getMessage(), 422);
+            return;
+        }
+        $this->plugin->json(['ok' => true, 'row' => $rows[(int) $group] ?? null]);
+    }
+
+    /**
+     * Список серий для рядов из необязательной службы «series» другого плагина (метод seriesOptions():
+     * список {slug, name}). Нет службы или ошибка — null, тогда на доске текстовое поле.
+     *
+     * @return list<array{slug: string, name: string}>|null
+     */
+    private function seriesOptions(): ?array
+    {
+        try {
+            $service = $this->plugin->service('series');
+            if ($service === null || !method_exists($service, 'seriesOptions')) {
+                return null;
+            }
+            $list = $service->seriesOptions();
+        } catch (\Throwable) {
+            return null;
+        }
+        if (!is_array($list)) {
+            return null;
+        }
+        $out = [];
+        foreach ($list as $item) {
+            $s = is_array($item) ? (string) ($item['slug'] ?? '') : '';
+            if ($s === '' || !\Slugifier::isValidLeaf($s)) {
+                continue;
+            }
+            $name = trim((string) ($item['name'] ?? ''));
+            $out[] = ['slug' => $s, 'name' => $name !== '' ? $name : $s];
+        }
+
+        return $out;
+    }
+
+    /**
+     * Языки заголовков рядов: язык по умолчанию, языки сайта, переводы страницы раздела и уже записанные.
+     *
+     * @return list<string>
+     */
+    private function languages(string $sectionSlug): array
+    {
+        $list = [$this->plugin->defaultLocale()];
+        foreach ($this->plugin->locales() as $code) {
+            $list[] = (string) $code;
+        }
+        foreach ($this->plugin->pages()->translations($sectionSlug) as $code) {
+            $list[] = $code;
+        }
+        foreach ($this->board->rowsMeta($sectionSlug) as $row) {
+            foreach (array_keys($row['title']) as $code) {
+                $list[] = $code;
+            }
+        }
+
+        return array_values(array_unique(array_filter($list, static fn(string $c): bool => (bool) preg_match('/^[a-z]{2,3}$/', $c))));
     }
 
     /**
@@ -196,6 +310,9 @@ final class Admin
         $plugin = $this->plugin;
         $sectionSlug = (string) $section['_slug'];
         $mediaDir = (string) $section['media_dir'];
+        $cloneUrl = ($parent === $sectionSlug && !str_contains(\Slugifier::leafFromSlug($slug), '.'))
+            ? self::sectionUrl($this->plugin, $sectionSlug, '/clone') : null;
+        $pageTitle = (string) ($fm['title'] ?? '');
         require $this->plugin->dir() . '/templates/gallery-panel.php';
 
         return (string) ob_get_clean();

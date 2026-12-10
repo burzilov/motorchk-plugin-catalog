@@ -258,16 +258,131 @@
     updateBulk(root);
   }
 
+  // Ряды доски и их номера (group): номера сохраняются, чтобы серия и заголовок оставались при своём ряду
   function collectLayout(board) {
     var rows = [];
+    var groups = [];
     board.querySelectorAll('.cat-board__row').forEach(function (row) {
       var slugs = Array.prototype.map.call(row.querySelectorAll('[data-slug]'), function (el) {
         return el.getAttribute('data-slug');
       });
       if (row.getAttribute('data-group') === 'new' && slugs.length === 0) return;
       rows.push(slugs);
+      groups.push(row.getAttribute('data-group'));
     });
-    return rows;
+    return { rows: rows, groups: groups };
+  }
+
+  var LEAF_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+  var LEAF_HINT = 'Латиница в нижнем регистре, цифры и дефис';
+
+  function field(form, label, name, value, extra) {
+    var wrap = document.createElement('label');
+    wrap.className = 'mc-label cat-clone__field';
+    wrap.textContent = label;
+    var input = document.createElement('input');
+    input.className = 'mc-input';
+    input.name = name;
+    input.value = value || '';
+    Object.keys(extra || {}).forEach(function (k) { input.setAttribute(k, extra[k]); });
+    wrap.appendChild(input);
+    form.appendChild(wrap);
+    return input;
+  }
+
+  /**
+   * Окно «Клонировать»: заголовок, адрес (slug), заголовок EN. Ошибка сервера показывается в окне,
+   * окно не закрывается. После успеха — переход по ссылке из ответа (after: 'board' | 'edit').
+   */
+  function cloneDialog(opts) {
+    var source = opts.source;
+    var leaf = source.split('/').pop();
+    if (typeof HTMLDialogElement === 'undefined') {
+      var t = window.prompt('Заголовок копии', opts.title || '');
+      if (t === null) return;
+      var s = window.prompt('Адрес (slug) копии. ' + LEAF_HINT, leaf + '-copy');
+      if (s === null) return;
+      var en = window.prompt('Заголовок EN (если есть английская версия; пусто — как у оригинала)', '');
+      postForm(opts.url, { source: source, title: t, leaf_slug: s, title_en: en || '' }, opts.token)
+        .then(function (j) { window.location.href = opts.after === 'edit' ? j.edit_url : j.board_url; })
+        .catch(function (err) { notify(err.message, 'error'); });
+      return;
+    }
+    var dlg = document.createElement('dialog');
+    dlg.className = 'mc-confirm mc-dialog cat-clone';
+    var form = document.createElement('form');
+    form.method = 'dialog';
+    form.noValidate = true;
+    var h = document.createElement('h2');
+    h.className = 'mc-modal__title';
+    h.textContent = 'Клонировать «' + (opts.title || leaf) + '»';
+    form.appendChild(h);
+    var note = document.createElement('p');
+    note.className = 'mc-hint';
+    note.textContent = 'Копия — черновик в конце того же ряда: текст, поля и английская версия копируются, фото — нет.';
+    form.appendChild(note);
+    var title = field(form, 'Заголовок', 'title', opts.title || '', { required: 'required', maxlength: '200' });
+    var slug = field(form, 'Адрес (slug)', 'leaf_slug', leaf + '-copy', { required: 'required', spellcheck: 'false', autocomplete: 'off' });
+    var hint = document.createElement('p');
+    hint.className = 'mc-hint';
+    hint.textContent = LEAF_HINT;
+    form.appendChild(hint);
+    var titleEn = field(form, 'Заголовок EN (необязательно; пусто — как у оригинала)', 'title_en', '', { maxlength: '200' });
+    var error = document.createElement('p');
+    error.className = 'mc-note cat-clone__error';
+    error.setAttribute('role', 'alert');
+    error.hidden = true;
+    form.appendChild(error);
+    var actions = document.createElement('div');
+    actions.className = 'mc-confirm__actions';
+    var cancel = document.createElement('button');
+    cancel.type = 'button';
+    cancel.className = 'mc-btn';
+    cancel.textContent = 'Отмена';
+    var ok = document.createElement('button');
+    ok.type = 'submit';
+    ok.className = 'mc-btn mc-btn--primary';
+    ok.textContent = 'Клонировать';
+    actions.appendChild(cancel);
+    actions.appendChild(ok);
+    form.appendChild(actions);
+    dlg.appendChild(form);
+    document.body.appendChild(dlg);
+
+    function close() {
+      dlg.close();
+      dlg.remove();
+    }
+    function fail(msg) {
+      error.textContent = msg;
+      error.hidden = false;
+    }
+    cancel.addEventListener('click', close);
+    dlg.addEventListener('cancel', function (ev) { ev.preventDefault(); close(); });
+    form.addEventListener('submit', function (ev) {
+      ev.preventDefault();
+      error.hidden = true;
+      if (title.value.trim() === '') { fail('Укажите заголовок'); title.focus(); return; }
+      if (!LEAF_RE.test(slug.value.trim())) { fail('Некорректный адрес. ' + LEAF_HINT); slug.focus(); return; }
+      ok.disabled = true;
+      postForm(opts.url, {
+        source: source,
+        title: title.value.trim(),
+        leaf_slug: slug.value.trim(),
+        title_en: titleEn.value.trim(),
+      }, opts.token)
+        .then(function (j) {
+          close();
+          window.location.href = opts.after === 'edit' ? j.edit_url : j.board_url;
+        })
+        .catch(function (err) {
+          ok.disabled = false;
+          fail(err.message || 'Не удалось создать копию');
+        });
+    });
+    dlg.showModal();
+    slug.focus();
+    slug.select();
   }
 
   function bindBoard(board) {
@@ -303,13 +418,45 @@
     board.addEventListener('drop', function (ev) {
       ev.preventDefault();
       if (!dragCard) return;
+      var layout = collectLayout(board);
       postForm(
         board.getAttribute('data-layout-url'),
-        { layout: JSON.stringify(collectLayout(board)) },
+        { layout: JSON.stringify(layout.rows), groups: JSON.stringify(layout.groups) },
         csrf(board)
-      ).catch(function (err) {
+      ).then(function () {
+        // карточки, перенесённые в «Новый ряд», получили номер на сервере — номера рядов на доске
+        // обновятся после перезагрузки; до неё не сохраняем раскладку повторно с «new»
+        if (layout.groups.indexOf('new') !== -1) window.location.reload();
+      }).catch(function (err) {
         notify(err.message || 'Не удалось сохранить порядок', 'error');
       });
+    });
+
+    board.addEventListener('click', function (ev) {
+      var btn = ev.target.closest('[data-catalog-clone]');
+      if (!btn) return;
+      var card = btn.closest('[data-slug]');
+      if (!card) return;
+      cloneDialog({
+        url: board.getAttribute('data-clone-url'),
+        token: csrf(board),
+        source: card.getAttribute('data-slug'),
+        title: btn.getAttribute('data-title') || '',
+        after: 'board',
+      });
+    });
+
+    board.addEventListener('submit', function (ev) {
+      var form = ev.target.closest('[data-catalog-row]');
+      if (!form) return;
+      ev.preventDefault();
+      var data = { group: form.getAttribute('data-group') };
+      Array.prototype.forEach.call(form.elements, function (el) {
+        if (el.name) data[el.name] = el.value;
+      });
+      postForm(board.getAttribute('data-row-url'), data, csrf(board))
+        .then(function () { notify('Ряд сохранён'); })
+        .catch(function (err) { notify(err.message || 'Не удалось сохранить ряд', 'error'); });
     });
 
     board.addEventListener('change', function (ev) {
@@ -328,7 +475,23 @@
     });
   }
 
+  function bindClonePage(btn) {
+    if (btn.__bound) return;
+    btn.__bound = true;
+    btn.addEventListener('click', function () {
+      var gallery = btn.closest('[data-catalog-gallery]');
+      cloneDialog({
+        url: btn.getAttribute('data-clone-url'),
+        token: gallery ? csrf(gallery) : '',
+        source: gallery ? gallery.getAttribute('data-slug') : '',
+        title: btn.getAttribute('data-title') || '',
+        after: 'edit',
+      });
+    });
+  }
+
   function boot() {
+    document.querySelectorAll('[data-catalog-clone-page]').forEach(bindClonePage);
     document.querySelectorAll('[data-catalog-gallery]').forEach(bindGallery);
     document.querySelectorAll('[data-catalog-board]').forEach(bindBoard);
   }

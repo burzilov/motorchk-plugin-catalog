@@ -10,7 +10,7 @@ permissions:
   contents: write
 
 env:
-  CORE_REF: v0.8.5
+  CORE_REF: v0.8.11
 
 jobs:
   release:

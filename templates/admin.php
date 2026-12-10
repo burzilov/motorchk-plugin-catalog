@@ -39,7 +39,7 @@ $e = static fn(mixed $v): string => PluginContext::e($v);
             <p class="mc-hint">Обработка изображений: <?= $e($image_caps['driver']) ?>.</p>
         <?php endif; ?>
         <?php if ($sections === []): ?>
-            <p class="mc-muted">Разделы ещё не настроены. Откройте <a class="mc-link" href="<?= $e($plugin->adminUrl('/settings')) ?>">настройки</a> и добавьте slug раздела (например <code>catalog/widgets</code>).</p>
+            <p class="mc-muted">Разделы ещё не настроены. Откройте <a class="mc-link" href="<?= $e($plugin->adminUrl('/settings')) ?>">настройки</a> и добавьте адрес (slug) раздела (например <code>catalog/widgets</code>).</p>
         <?php else: ?>
             <ul class="cat-section-list">
                 <?php foreach ($sections as $slug => $meta): ?>
@@ -75,8 +75,12 @@ $e = static fn(mixed $v): string => PluginContext::e($v);
         <p class="mc-hint">
             Шаблон новых страниц: <code><?= $e($section_meta['template'] ?? 'product') ?></code>,
             медиа: <code><?= $e($section_meta['media_dir'] ?? '') ?></code>.
-            Перетаскивайте карточки внутри ряда и между рядами.
+            Перетаскивайте карточки внутри ряда и между рядами. Над рядом — серия (на сайте её логотип)
+            или заголовок ряда, если серии нет.
         </p>
+        <?php if (empty($section_page)): ?>
+            <p class="mc-note">Нет страницы раздела <code><?= $e($section_slug) ?></code> — серии и заголовки рядов хранятся в ней, создайте её в «Страницах».</p>
+        <?php endif; ?>
         <?php if (!empty($created)): ?>
             <p class="mc-note">Создана страница <a class="mc-link" href="/admin-panel/pages/<?= $e($created) ?>"><code><?= $e($created) ?></code></a> (черновик).</p>
         <?php endif; ?>
@@ -86,11 +90,48 @@ $e = static fn(mixed $v): string => PluginContext::e($v);
             data-catalog-board
             data-layout-url="<?= $e($plugin->adminUrl('/sections/' . $section_slug . '/layout')) ?>"
             data-publish-url="<?= $e($plugin->adminUrl('/sections/' . $section_slug . '/publish')) ?>"
+            data-clone-url="<?= $e(\Catalog\Admin::sectionUrl($plugin, $section_slug, '/clone')) ?>"
+            data-row-url="<?= $e(\Catalog\Admin::sectionUrl($plugin, $section_slug, '/row')) ?>"
             data-csrf="<?= $e($plugin->csrfToken()) ?>"
         >
             <?php foreach ($rows as $row): ?>
                 <div class="cat-board__row" data-group="<?= (int) $row['group'] ?>">
-                    <div class="cat-board__row-head">Ряд <?= (int) $row['group'] ?></div>
+                    <div class="cat-board__row-head">
+                        <span>Ряд <?= (int) $row['group'] ?></span>
+                        <?php if (!empty($section_page)):
+                            $rm = $rows_meta[(int) $row['group']] ?? ['series' => '', 'title' => []];
+                            $rid = 'cat-row-' . (int) $row['group'];
+                            ?>
+                            <form class="cat-row-meta" data-catalog-row data-group="<?= (int) $row['group'] ?>">
+                                <label class="cat-row-meta__field">
+                                    <span>Серия</span>
+                                    <?php if (is_array($series_options ?? null)): ?>
+                                        <select class="mc-input" name="series">
+                                            <option value="">— без серии —</option>
+                                            <?php $known = false; foreach ($series_options as $opt): $known = $known || $opt['slug'] === $rm['series']; ?>
+                                                <option value="<?= $e($opt['slug']) ?>"<?= $opt['slug'] === $rm['series'] ? ' selected' : '' ?>><?= $e($opt['name']) ?></option>
+                                            <?php endforeach; ?>
+                                            <?php if (!$known && $rm['series'] !== ''): ?>
+                                                <option value="<?= $e($rm['series']) ?>" selected><?= $e($rm['series']) ?> (нет в списке)</option>
+                                            <?php endif; ?>
+                                        </select>
+                                    <?php else: ?>
+                                        <input class="mc-input" name="series" value="<?= $e($rm['series']) ?>" placeholder="адрес (slug) серии" pattern="<?= $e(\Slugifier::LEAF_PATTERN) ?>" spellcheck="false" autocomplete="off">
+                                    <?php endif; ?>
+                                </label>
+                                <fieldset class="cat-row-meta__titles">
+                                    <legend>Заголовок ряда (если нет серии)</legend>
+                                    <?php foreach ($languages as $lang): ?>
+                                        <label class="cat-row-meta__field">
+                                            <span><?= $e(strtoupper($lang)) ?></span>
+                                            <input class="mc-input" name="title[<?= $e($lang) ?>]" value="<?= $e($rm['title'][$lang] ?? '') ?>" maxlength="<?= \Catalog\SectionBoard::ROW_TITLE_MAX ?>">
+                                        </label>
+                                    <?php endforeach; ?>
+                                </fieldset>
+                                <button type="submit" class="mc-btn mc-btn--quiet">Сохранить</button>
+                            </form>
+                        <?php endif; ?>
+                    </div>
                     <ul class="cat-board__list">
                         <?php foreach ($row['pages'] as $page): ?>
                             <li class="cat-board__card" draggable="true" data-slug="<?= $e($page['slug']) ?>">
@@ -105,6 +146,7 @@ $e = static fn(mixed $v): string => PluginContext::e($v);
                                         <input type="checkbox" data-catalog-publish <?= !empty($page['published']) ? 'checked' : '' ?>>
                                         Опубликовано
                                     </label>
+                                    <button type="button" class="mc-btn mc-btn--quiet cat-board__clone" data-catalog-clone data-title="<?= $e($page['title']) ?>">Клонировать</button>
                                 </div>
                             </li>
                         <?php endforeach; ?>
@@ -126,8 +168,9 @@ $e = static fn(mixed $v): string => PluginContext::e($v);
                     <input class="mc-input" id="title" name="title" required>
                 </div>
                 <div>
-                    <label class="mc-label" for="leaf_slug">Часть адреса</label>
-                    <input class="mc-input" id="leaf_slug" name="leaf_slug" required pattern="[a-z0-9-]+">
+                    <label class="mc-label" for="leaf_slug">Адрес (slug)</label>
+                    <input class="mc-input" id="leaf_slug" name="leaf_slug" required pattern="<?= $e(\Slugifier::LEAF_PATTERN) ?>" spellcheck="false" autocomplete="off" aria-describedby="leaf_slug_hint">
+                    <p class="mc-hint" id="leaf_slug_hint"><?= $e(\Slugifier::LEAF_HINT) ?></p>
                 </div>
             </div>
             <input type="hidden" name="group" value="0">

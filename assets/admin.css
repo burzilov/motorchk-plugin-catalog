@@ -106,9 +106,47 @@
   border-top: 2px solid var(--color-ink, #111);
 }
 .cat-board__row-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 0.5rem 1rem;
   font-size: 0.85rem;
   font-weight: 600;
   margin-bottom: 0.5rem;
+}
+.cat-board__row-head > span {
+  align-self: center;
+  min-width: 3.5rem;
+}
+.cat-row-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 0.5rem;
+  font-weight: 400;
+}
+.cat-row-meta__field {
+  display: grid;
+  gap: 0.15rem;
+  font-size: 0.75rem;
+}
+.cat-row-meta__field .mc-input {
+  width: 11rem;
+  padding-top: 0.25rem;
+  padding-bottom: 0.25rem;
+}
+.cat-row-meta__titles {
+  display: flex;
+  gap: 0.5rem;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.cat-row-meta__titles legend {
+  float: left;
+  width: 100%;
+  font-size: 0.75rem;
+  margin-bottom: 0.15rem;
 }
 .cat-board__list {
   list-style: none;
@@ -149,4 +187,23 @@
 }
 .cat-board__card.is-dragging {
   opacity: 0.45;
+}
+.cat-board__clone {
+  justify-self: start;
+  padding: 0.1rem 0.4rem;
+  font-size: 0.75rem;
+}
+.cat-clone {
+  width: min(28rem, calc(100vw - 2rem));
+}
+.cat-clone form {
+  display: grid;
+  gap: 0.5rem;
+}
+.cat-clone__field {
+  display: grid;
+  gap: 0.2rem;
+}
+.cat-clone .mc-hint {
+  margin: 0;
 }

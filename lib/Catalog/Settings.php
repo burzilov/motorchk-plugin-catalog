@@ -150,7 +150,7 @@ final class Settings
 
         foreach ($rawSections as $slug => $section) {
             if (!is_string($slug) || !preg_match('#^[a-z0-9]+(?:/[a-z0-9-]+)*$#', $slug)) {
-                $errors[] = 'некорректный slug раздела';
+                $errors[] = 'некорректный адрес (slug) раздела';
                 continue;
             }
             if (!is_array($section)) {

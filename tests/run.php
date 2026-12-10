@@ -438,6 +438,135 @@ try {
     });
     check($st === 200, 'доска после создания → 200');
 
+    // ---- 0.2.0: адрес (slug), копия изделия, серии и заголовки рядов ----
+    $html = (string) file_get_contents($pluginRoot . '/templates/admin.php');
+    check(str_contains($html, 'Адрес (slug)') && !str_contains($html, 'Часть адреса') && str_contains($html, 'Slugifier::LEAF_HINT'), 'форма создания: «Адрес (slug)» и подсказка ядра');
+    $err = '';
+    try { $board->createPage('catalog/widgets', 'X', 'bad_slug', 'default', 0); } catch (\Throwable $e) { $err = $e->getMessage(); }
+    check($err === 'Некорректный адрес', 'создание: «Некорректный адрес»', $err);
+
+    // страница раздела с переводом — для rows
+    file_put_contents($site . '/content/catalog/widgets.en.md', "---\ntitle: Widgets\n---\n\nEN\n");
+    $w = $site . '/content/catalog/widgets';
+    // оригинал для копии: фото, картинка карточки, og, поле, перевод
+    $src = $writer->create('Pad P6', 'p6', 'catalog/widgets', 'default');
+    $writer->updateMeta($src, ['images' => ['products/widgets/p6-1.webp'], 'image' => '/media/products/widgets/p6-1-sm.webp', 'og_image' => '/media/x.webp', 'customizer' => '/customizer/pads/blix', 'product_url' => '/p6', 'group' => 0, 'order' => 0, 'published' => true]);
+    file_put_contents($w . '/p6.en.md', "---\ntitle: Pad P6 EN\nimages:\n  - products/widgets/p6-1.webp\n---\n\nEnglish body\n");
+    $before = $board->rows('catalog/widgets');
+    $max0 = -10;
+    foreach ($before as $r) { if ((int) $r['group'] === 0) { foreach ($r['pages'] as $pg) { $max0 = max($max0, (int) ($loader->loadBySlug($pg['slug'], false)['front_matter']['order'] ?? 0)); } } }
+    $clone = $board->clonePage('catalog/widgets', $src, 'Pad P7', 'p7', 'Pad P7 EN');
+    check($clone === 'catalog/widgets/p7', 'копия: адрес', $clone);
+    $cf = $loader->loadBySlug($clone, false)['front_matter'];
+    check(empty($cf['published']) && ($cf['title'] ?? '') === 'Pad P7', 'копия: черновик с новым заголовком');
+    check(!array_key_exists('images', $cf) && !array_key_exists('image', $cf) && !array_key_exists('og_image', $cf), 'копия: фото, image и og_image не копируются', json_encode($cf, JSON_UNESCAPED_UNICODE));
+    check(($cf['customizer'] ?? '') === '/customizer/pads/blix' && ($cf['product_url'] ?? '') === '/p6', 'копия: поля (customizer) копируются');
+    check((int) $cf['group'] === 0 && (int) $cf['order'] === $max0 + 10, 'копия: в конце ряда оригинала', ($cf['order'] ?? '') . ' / ' . $max0);
+    $cenRaw = (string) file_get_contents($w . '/p7.en.md');
+    $cen = $renderer->parse($cenRaw)['front_matter'];
+    check(($cen['title'] ?? '') === 'Pad P7 EN' && !array_key_exists('images', $cen) && str_contains($cenRaw, 'English body'), 'копия: перевод с заголовком EN, без фото, с текстом');
+    $err = '';
+    try { $board->clonePage('catalog/widgets', $src, 'Again', 'p7', ''); } catch (\Throwable $e) { $err = $e->getMessage(); }
+    check($err === 'Адрес уже занят', 'копия: занятый адрес', $err);
+    file_put_contents($w . '/only-en.en.md', "---\ntitle: Only EN\n---\n");
+    $err = '';
+    try { $board->clonePage('catalog/widgets', $src, 'X', 'only-en', ''); } catch (\Throwable $e) { $err = $e->getMessage(); }
+    check($err === 'Адрес уже занят' && !is_file($w . '/only-en.md'), 'копия: адрес занят и только переводом', $err);
+    $err = '';
+    try { $board->clonePage('catalog/widgets', 'catalog', 'X', 'zz', ''); } catch (\Throwable $e) { $err = $e->getMessage(); }
+    check($err === 'Страница не из этого раздела', 'копия: только изделия раздела', $err);
+
+    // маршрут копии
+    [$st, $body] = capture(static function () use ($config): void {
+        (new AdminRouter($config))->dispatchAdmin('/admin-panel/plugins/catalog/sections/catalog/widgets/clone');
+    }, 'POST', ['source' => $src, 'title' => 'P8', 'leaf_slug' => 'p8']);
+    check($st === 403, 'копия без csrf → 403');
+    [$st, $body] = capture(static function () use ($config): void {
+        (new AdminRouter($config))->dispatchAdmin('/admin-panel/plugins/catalog/sections/catalog/widgets/clone');
+    }, 'POST', ['_csrf' => $token, 'source' => $src, 'title' => 'P8', 'leaf_slug' => 'p8', 'title_en' => '']);
+    $json = json_decode($body, true);
+    check($st === 200 && ($json['slug'] ?? '') === 'catalog/widgets/p8' && ($json['edit_url'] ?? '') === '/admin-panel/pages/catalog/widgets/p8'
+        && ($json['board_url'] ?? '') === '/admin-panel/plugins/catalog/sections/catalog/widgets?created=catalog%2Fwidgets%2Fp8', 'маршрут копии → JSON с адресами', $body);
+    check(($renderer->parse((string) file_get_contents($w . '/p8.en.md'))['front_matter']['title'] ?? '') === 'Pad P6 EN', 'маршрут копии: пустой EN — заголовок перевода как у оригинала');
+    [$st, $body] = capture(static function () use ($config): void {
+        (new AdminRouter($config))->dispatchAdmin('/admin-panel/plugins/catalog/sections/catalog/widgets/clone');
+    }, 'POST', ['_csrf' => $token, 'source' => $src, 'title' => 'P8', 'leaf_slug' => 'p8']);
+    $json = json_decode($body, true);
+    check($st === 422 && ($json['error'] ?? '') === 'Адрес уже занят', 'маршрут копии: ошибка в JSON для окна', $st . ' ' . $body);
+
+    // серия и заголовок ряда: страница раздела и перевод
+    $fmOf = static fn(string $file): array => $renderer->parse((string) file_get_contents($file))['front_matter'];
+    $board->saveRow('catalog/widgets', 0, 'blix', []);
+    $board->saveRow('catalog/widgets', 1, '', ['ru' => ' Защита шеи ', 'en' => 'Neck guards', 'xx1' => 'bad']);
+    $ru = $fmOf($site . '/content/catalog/widgets.md')['rows'] ?? null;
+    $en = $fmOf($site . '/content/catalog/widgets.en.md');
+    check(($ru[0]['series'] ?? '') === 'blix' && ($ru[1]['title']['ru'] ?? '') === 'Защита шеи' && !isset($ru[1]['series']) && !isset($ru[1]['title']['xx1']), 'ряды: записаны в страницу раздела', json_encode($ru, JSON_UNESCAPED_UNICODE));
+    check(($en['rows'] ?? null) == $ru && !array_key_exists('slug', $en) && ($en['title'] ?? '') === 'Widgets', 'ряды: те же в переводе раздела, slug в перевод не пишется');
+    check($board->rowsMeta('catalog/widgets') === [0 => ['series' => 'blix', 'title' => []], 1 => ['series' => '', 'title' => ['ru' => 'Защита шеи', 'en' => 'Neck guards']]], 'ряды: rowsMeta');
+    $err = '';
+    try { $board->saveRow('catalog/widgets', 0, 'Bad Slug', []); } catch (\Throwable $e) { $err = $e->getMessage(); }
+    check(str_starts_with($err, 'Некорректный адрес (slug) серии'), 'ряды: проверка адреса серии', $err);
+
+    // раскладка с номерами рядов: номера и rows на месте; новый ряд — следующий номер
+    $g = static function (string $slug) use ($loader): int { return (int) ($loader->loadBySlug($slug, false)['front_matter']['group'] ?? -1); };
+    $byGroup = [];
+    foreach ($board->rows('catalog/widgets') as $row) { $byGroup[(int) $row['group']] = array_column($row['pages'], 'slug'); }
+    check(isset($byGroup[0], $byGroup[1]) && count($byGroup[0]) >= 2, 'раскладка: есть ряды 0 и 1', json_encode($byGroup));
+    $row0 = $byGroup[0];
+    $moved = array_pop($row0);
+    $board->applyLayout('catalog/widgets', [$byGroup[1], $row0, [$moved]], ['1', '0', 'new']);
+    $newGroup = max(array_keys($byGroup)) + 1;
+    check($g($moved) === $newGroup && $g($row0[0]) === 0 && $g($byGroup[1][0]) === 1, 'раскладка: номера рядов сохраняются, новый ряд — следующий', (string) $g($moved));
+    check(($board->rowsMeta('catalog/widgets')[0]['series'] ?? '') === 'blix' && isset($board->rowsMeta('catalog/widgets')[1]), 'раскладка: серии остались при рядах');
+    // старый скрипт без groups: ряды перенумеровываются 0,1,2…, rows следуют за рядами
+    $rowsNow = array_reverse($board->rows('catalog/widgets'));
+    $board->applyLayout('catalog/widgets', array_map(static fn($row) => array_column($row['pages'], 'slug'), $rowsNow));
+    $meta = $board->rowsMeta('catalog/widgets');
+    check(($meta[$g($byGroup[0][0])]['series'] ?? '') === 'blix' && $g($byGroup[0][0]) !== 0, 'раскладка без groups: серия переехала вместе с рядом', json_encode($meta, JSON_UNESCAPED_UNICODE));
+    // ряд опустел — его сведения удаляются
+    $all = [];
+    foreach ($board->rows('catalog/widgets') as $row) { $all = array_merge($all, array_column($row['pages'], 'slug')); }
+    $keep = $g($byGroup[0][0]);
+    $board->applyLayout('catalog/widgets', [$all], [$keep]);
+    check(array_keys($board->rowsMeta('catalog/widgets')) === [$keep], 'раскладка: сведения пустых рядов удалены', json_encode($board->rowsMeta('catalog/widgets'), JSON_UNESCAPED_UNICODE));
+
+    // маршрут ряда
+    [$st, $body] = capture(static function () use ($config): void {
+        (new AdminRouter($config))->dispatchAdmin('/admin-panel/plugins/catalog/sections/catalog/widgets/row');
+    }, 'POST', ['_csrf' => $token, 'group' => '0', 'series' => '', 'title' => ['ru' => 'Ряд', 'en' => 'Row']]);
+    $json = json_decode($body, true);
+    check($st === 200 && ($json['row']['title']['en'] ?? '') === 'Row', 'маршрут ряда → 200', $body);
+    [$st] = capture(static function () use ($config): void {
+        (new AdminRouter($config))->dispatchAdmin('/admin-panel/plugins/catalog/sections/catalog/widgets/row');
+    }, 'POST', ['_csrf' => $token, 'group' => 'x']);
+    check($st === 422, 'маршрут ряда: неверный номер → 422');
+
+    // доска без службы серий — текстовое поле; со службой «series» — список
+    [$st, $body] = capture(static function () use ($config): void {
+        (new AdminRouter($config))->dispatchAdmin('/admin-panel/plugins/catalog/sections/catalog/widgets');
+    });
+    check($st === 200 && str_contains($body, 'placeholder="адрес (slug) серии"') && str_contains($body, 'Заголовок ряда (если нет серии)') && str_contains($body, 'name="title[en]"'), 'доска: без службы — текстовое поле серии и заголовки RU/EN');
+    check(str_contains($body, 'data-catalog-clone') && str_contains($body, 'data-clone-url="/admin-panel/plugins/catalog/sections/catalog/widgets/clone"'), 'доска: кнопка «Клонировать»');
+    $demo = $site . '/plugins/series-demo';
+    mkdir($demo, 0775, true);
+    file_put_contents($demo . '/plugin.json', json_encode(['id' => 'series-demo', 'name' => 'Series demo', 'version' => '1.0.0', 'core' => '>=0.8.0', 'entry' => 'plugin.php', 'provides' => ['series']]));
+    file_put_contents($demo . '/plugin.php', "<?php\nreturn static function (PluginContext \$p): void {\n    \$p->provide('series', new class {\n        public function seriesOptions(): array { return [['slug' => 'blix', 'name' => 'BLIX PRO'], ['slug' => 'Bad', 'name' => 'x'], ['slug' => 'ultra', 'name' => '']]; }\n    });\n};\n");
+    $board->saveRow('catalog/widgets', $keep, 'gone', []);
+    $dinfo = (new PluginManager($config))->discover()['series-demo'] ?? [];
+    check(($dinfo['status'] ?? '') === 'ok', 'демо-плагин службы series', json_encode($dinfo, JSON_UNESCAPED_UNICODE));
+    [$st, $body] = capture(static function () use ($config): void {
+        (new AdminRouter($config))->dispatchAdmin('/admin-panel/plugins/catalog/sections/catalog/widgets');
+    });
+    check($st === 200 && str_contains($body, '<option value="blix">BLIX PRO</option>') && str_contains($body, '<option value="ultra">ultra</option>') && str_contains($body, '— без серии —') && !str_contains($body, 'value="Bad"'), 'доска: служба series — выпадающий список', (string) $st);
+    check(str_contains($body, '<option value="gone" selected>gone (нет в списке)</option>'), 'доска: серия не из списка не теряется');
+
+    // панель «Галерея»: кнопка копии только у изделий раздела
+    $admin = new Catalog\Admin($ctx, $settings, $gallery, $board);
+    $panel = $admin->galleryPanel($loader->loadBySlug($src, false));
+    check(str_contains($panel, 'data-catalog-clone-page') && str_contains($panel, 'data-title="Pad P6"'), 'панель: кнопка «Клонировать…» у изделия');
+    $panelEn = $admin->galleryPanel(['front_matter' => ['slug' => $src . '.en', 'parent' => 'catalog/widgets', 'title' => 'EN']]);
+    check(!str_contains($panelEn, 'data-catalog-clone-page'), 'панель: у перевода кнопки нет');
+
 } finally {
     rm($site);
 }

@@ -50,6 +50,8 @@ return static function (PluginContext $plugin): void {
     $plugin->adminRoute('GET', '/sections/{slug*}', static fn(PluginRequest $r) => $admin()->sectionGet($r));
     $plugin->adminRoute('POST', '/sections/{slug*}/layout', static fn(PluginRequest $r) => $admin()->sectionLayout($r));
     $plugin->adminRoute('POST', '/sections/{slug*}/create', static fn(PluginRequest $r) => $admin()->sectionCreate($r));
+    $plugin->adminRoute('POST', '/sections/{slug*}/clone', static fn(PluginRequest $r) => $admin()->sectionClone($r));
+    $plugin->adminRoute('POST', '/sections/{slug*}/row', static fn(PluginRequest $r) => $admin()->sectionRow($r));
     $plugin->adminRoute('POST', '/sections/{slug*}/publish', static fn(PluginRequest $r) => $admin()->sectionPublish($r));
 
     $plugin->adminRoute('GET', '/gallery/{slug*}', static fn(PluginRequest $r) => $admin()->galleryList($r));
