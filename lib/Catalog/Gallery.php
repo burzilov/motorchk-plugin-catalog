@@ -191,47 +191,121 @@ final class Gallery
     }
 
     /**
-     * Удаляет запись из images и файлы большого/sm кадра.
-     * Физическое удаление файлов — только после явного подтверждения вызывающей стороной
-     * (админ подтверждает в UI; тесты/агент спрашивают Ивана).
+     * Убирает кадры из images страницы. Файлы кадра (большой и -sm) удаляются с диска,
+     * только если путь больше нигде не упоминается: ни в одном .md в content/ (все языки,
+     * images:, image:, текст страницы; с /media/ и без, большой или -sm).
+     * Иначе файлы остаются, а в kept — страницы, где они ещё нужны.
      *
-     * @return list<string> абсолютные пути файлов, которые нужно удалить
+     * @param list<string>|string $paths
+     * @return array{removed: list<string>, deleted: list<string>, kept: array<string, list<string>>}
      */
-    public function remove(string $slug, string $path, bool $deleteFiles): array
+    public function remove(string $slug, array|string $paths): array
     {
-        $path = self::normalizeStoredPath($path);
-        if ($path === null) {
-            throw new \InvalidArgumentException('Некорректный путь');
-        }
         $page = $this->plugin->pages()->load($slug);
         if ($page === null) {
             throw new \RuntimeException('Страница не найдена');
         }
         $images = self::imagesFrom($page['front_matter']);
-        if (!in_array($path, $images, true)) {
-            throw new \InvalidArgumentException('Изображение не в галерее');
+        $targets = [];
+        foreach ((array) $paths as $item) {
+            if (!is_string($item) || trim($item) === '') {
+                continue;
+            }
+            $path = self::normalizeStoredPath($item);
+            if ($path === null) {
+                throw new \InvalidArgumentException('Некорректный путь');
+            }
+            if (!in_array($path, $images, true)) {
+                throw new \InvalidArgumentException('Изображение не в галерее: ' . $path);
+            }
+            $targets[$path] = true;
         }
-        $images = array_values(array_filter($images, static fn(string $p): bool => $p !== $path));
-        $this->writeImages($slug, $images);
+        $targets = array_keys($targets);
+        if ($targets === []) {
+            throw new \InvalidArgumentException('Не выбраны изображения');
+        }
 
-        $abs = [];
-        $large = Media::path($this->config(), $path);
-        $small = Media::path($this->config(), self::thumbPath($path));
-        if ($large !== null) {
-            $abs[] = $large;
+        $this->writeImages($slug, array_values(array_filter(
+            $images,
+            static fn(string $p): bool => !in_array($p, $targets, true)
+        )));
+
+        $usage = $this->usage($targets);
+        $deleted = [];
+        $kept = [];
+        foreach ($targets as $rel) {
+            if ($usage[$rel] !== []) {
+                $kept[$rel] = $usage[$rel];
+                continue;
+            }
+            foreach ([$rel, self::thumbPath($rel)] as $file) {
+                $abs = Media::path($this->config(), $file);
+                if ($abs !== null && is_file($abs)) {
+                    unlink($abs);
+                }
+            }
+            $deleted[] = $rel;
         }
-        if ($small !== null) {
-            $abs[] = $small;
+
+        return ['removed' => $targets, 'deleted' => $deleted, 'kept' => $kept];
+    }
+
+    /**
+     * Где упоминаются кадры (большой или -sm) в .md из content/: путь → страницы.
+     * Страница — путь файла от content/ без .md, перевод помечается языком: «catalog/item (en)».
+     *
+     * @param list<string> $paths нормализованные пути без /media/
+     * @return array<string, list<string>>
+     */
+    public function usage(array $paths): array
+    {
+        $out = array_fill_keys($paths, []);
+        $patterns = [];
+        foreach ($paths as $rel) {
+            $alts = [preg_quote($rel, '#'), preg_quote(self::thumbPath($rel), '#')];
+            $patterns[$rel] = '#(?<![A-Za-z0-9_.\-])(?:' . implode('|', $alts) . ')(?![A-Za-z0-9_\-])#';
         }
-        if ($deleteFiles) {
-            foreach ($abs as $file) {
-                if (is_file($file)) {
-                    unlink($file);
+        $root = $this->plugin->path('content_path');
+        if ($patterns === [] || $root === '' || !is_dir($root)) {
+            return $out;
+        }
+        $dirs = new \RecursiveCallbackFilterIterator(
+            new \RecursiveDirectoryIterator($root, \FilesystemIterator::SKIP_DOTS),
+            static fn(\SplFileInfo $f): bool => !str_starts_with($f->getFilename(), '.')
+        );
+        foreach (new \RecursiveIteratorIterator($dirs) as $file) {
+            if (!$file->isFile() || strtolower($file->getExtension()) !== 'md') {
+                continue;
+            }
+            $text = @file_get_contents($file->getPathname());
+            if (!is_string($text) || $text === '') {
+                continue;
+            }
+            $label = self::pageLabel(substr($file->getPathname(), strlen($root) + 1));
+            foreach ($patterns as $rel => $re) {
+                if (preg_match($re, $text) === 1) {
+                    $out[$rel][] = $label;
                 }
             }
         }
+        foreach ($out as $rel => $pages) {
+            $pages = array_values(array_unique($pages));
+            sort($pages);
+            $out[$rel] = $pages;
+        }
 
-        return $abs;
+        return $out;
+    }
+
+    /** «catalog/item.en.md» → «catalog/item (en)», «catalog/item.md» → «catalog/item». */
+    public static function pageLabel(string $relativeMd): string
+    {
+        $name = str_replace('\\', '/', preg_replace('/\.md$/i', '', $relativeMd) ?? $relativeMd);
+        if (preg_match('/^(.+)\.([a-z]{2})$/', $name, $m)) {
+            return $m[1] . ' (' . $m[2] . ')';
+        }
+
+        return $name;
     }
 
     /**

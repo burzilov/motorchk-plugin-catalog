@@ -28,6 +28,17 @@
   flex-wrap: wrap;
   gap: 0.75rem;
 }
+.cat-gallery__bulk {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 0.75rem;
+  align-items: center;
+  margin-bottom: 0.75rem;
+  font-size: 0.875rem;
+}
+.cat-gallery__bulk[hidden] {
+  display: none;
+}
 .cat-gallery__item {
   position: relative;
   width: 96px;
@@ -35,19 +46,51 @@
   background: #fff;
   cursor: grab;
 }
-.cat-gallery__item.is-primary {
+/* Главное фото — первое в списке (подпись обновляется и во время перетаскивания) */
+.cat-gallery__item:first-child {
   border-color: var(--color-ink, #111);
+}
+.cat-gallery__item:first-child::after {
+  content: "Главная";
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  padding: 0 0.3rem;
+  font-size: 0.6875rem;
+  line-height: 1.5;
+  background: var(--color-ink, #111);
+  color: #fff;
+  pointer-events: none;
 }
 .cat-gallery__item img {
   display: block;
   width: 96px;
   height: 96px;
-  object-fit: cover;
+  object-fit: contain;
+  cursor: pointer;
+  -webkit-user-drag: none;
+  user-select: none;
 }
-.cat-gallery__actions {
+.cat-gallery__pick {
+  position: absolute;
+  top: 2px;
+  right: 2px;
   display: flex;
-  justify-content: space-between;
-  padding: 0.15rem;
+  padding: 3px;
+  background: rgba(255, 255, 255, 0.85);
+  cursor: pointer;
+}
+.cat-gallery__pick input {
+  width: 1rem;
+  height: 1rem;
+  margin: 0;
+  cursor: pointer;
+}
+.cat-gallery__item.is-selected {
+  border-color: var(--color-error, #b42318);
+}
+.cat-gallery__item.is-selected img {
+  opacity: 0.7;
 }
 .cat-gallery__item.is-dragging {
   opacity: 0.5;

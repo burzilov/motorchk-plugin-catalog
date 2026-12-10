@@ -309,15 +309,61 @@ try {
     $board->setPublished($created, true);
     check(!empty($loader->loadBySlug($created, false)['front_matter']['published']), 'publish toggle');
 
-    // remove from gallery without deleting files
+    // удаление из галереи: файлы удаляются, только если больше нигде не используются
     if ($caps !== null) {
-        $before = $gallery->listForPage($loader->loadBySlug($itemA, false)['front_matter']);
-        $path = $before[count($before) - 1]['path'];
-        $abs = $gallery->remove($itemA, $path, false);
-        check(is_file($abs[0]), 'remove without delete_files keeps file');
+        $fixture = $site . '/tmp-src.png';
+        $up = static function () use ($gallery, $itemA, $fixture): string {
+            return $gallery->upload($itemA, [
+                'name' => 't.png', 'type' => 'image/png', 'tmp_name' => $fixture,
+                'error' => UPLOAD_ERR_OK, 'size' => filesize($fixture),
+            ], 'products/widgets')['path'];
+        };
+        $free = $up();      // нигде больше не упоминается
+        $bySm = $up();      // -sm — обложка другой страницы (image:)
+        $byBody = $up();    // в тексте перевода (.en.md) как /media/…
+        $writer->updateMeta($itemB, ['image' => '/media/' . Catalog\Gallery::thumbPath($bySm)]);
+        file_put_contents(
+            $site . '/content/catalog/widgets/item-c.en.md',
+            "---\ntitle: Item C\n---\n\n![pic](/media/{$byBody}) and media/products/widgets/item-a-999.webp\n"
+        );
+        $usage = $gallery->usage([$free, $bySm, $byBody]);
+        check($usage[$free] === ['catalog/widgets/item-a'], 'usage: пока в галерее — только своя страница', json_encode($usage[$free], JSON_UNESCAPED_UNICODE));
+        check(in_array('catalog/widgets/item-b', $usage[$bySm], true), 'usage: -sm в image: другой страницы', json_encode($usage[$bySm], JSON_UNESCAPED_UNICODE));
+        check($usage[$byBody] === ['catalog/widgets/item-a', 'catalog/widgets/item-c (en)'], 'usage: /media/… в тексте перевода', json_encode($usage[$byBody], JSON_UNESCAPED_UNICODE));
+        check(Catalog\Gallery::pageLabel('a/b.md') === 'a/b' && Catalog\Gallery::pageLabel('a/b.en.md') === 'a/b (en)', 'pageLabel');
+
+        $report = $gallery->remove($itemA, [$free, '/media/' . $bySm, $byBody]);
         $afterPaths = array_column($gallery->listForPage($loader->loadBySlug($itemA, false)['front_matter']), 'path');
-        check(!in_array($path, $afterPaths, true), 'remove drops from images');
+        check(!array_intersect([$free, $bySm, $byBody], $afterPaths), 'remove убирает все выбранные из images');
+        check($report['removed'] === [$free, $bySm, $byBody], 'remove: removed по порядку, /media/ нормализуется', json_encode($report['removed']));
+        check($report['deleted'] === [$free], 'remove: удалён только неиспользуемый', json_encode($report['deleted']));
+        check(!is_file($site . '/media/' . $free) && !is_file($site . '/media/' . Catalog\Gallery::thumbPath($free)), 'неиспользуемый: большой и -sm удалены с диска');
+        check(is_file($site . '/media/' . $bySm) && is_file($site . '/media/' . Catalog\Gallery::thumbPath($bySm)), 'используемый через -sm: оба файла остались');
+        check(is_file($site . '/media/' . $byBody), 'используемый в тексте: файл остался');
+        check(($report['kept'][$bySm] ?? []) === ['catalog/widgets/item-b'] && ($report['kept'][$byBody] ?? []) === ['catalog/widgets/item-c (en)'], 'kept: страницы, где файл нужен', json_encode($report['kept'], JSON_UNESCAPED_UNICODE));
+        $msg = Catalog\Admin::deleteMessage($report);
+        check(str_contains($msg, 'Удалено из галереи: 3 фото') && str_contains($msg, 'catalog/widgets/item-b') && str_contains($msg, 'item-c (en)'), 'сообщение называет страницы', $msg);
+
+        $threw = false;
+        try { $gallery->remove($itemA, ['products/widgets/nope.webp']); } catch (InvalidArgumentException) { $threw = true; }
+        check($threw, 'remove: путь не из галереи → ошибка');
+        $threw = false;
+        try { $gallery->remove($itemA, ['../etc/passwd']); } catch (InvalidArgumentException) { $threw = true; }
+        check($threw, 'remove: небезопасный путь → ошибка');
+        $threw = false;
+        try { $gallery->remove($itemA, []); } catch (InvalidArgumentException) { $threw = true; }
+        check($threw, 'remove: пустой выбор → ошибка');
+        $routeFree = $up();
+        $routeKeep = $up();
+        $writer->updateMeta($itemB, ['images' => [$routeKeep]]);
     }
+
+    // панель галереи: флажки и массовое удаление, без кнопки «Сделать главным»
+    $panelHtml = (new Catalog\Admin($ctx, $settings, $gallery, new Catalog\SectionBoard($ctx)))->galleryPanel($loader->loadBySlug($itemA, false));
+    check(str_contains($panelHtml, 'data-catalog-pick') && str_contains($panelHtml, 'Удалить выбранные') && str_contains($panelHtml, 'Снять выбор'), 'панель: флажки и «Удалить выбранные»');
+    check(!str_contains($panelHtml, 'data-catalog-primary') && !str_contains($panelHtml, 'Сделать главным') && !str_contains($panelHtml, 'data-catalog-delete"'), 'панель: без ★ и × на фото');
+    $adminJs = (string) preg_replace('#^\s*//.*$#m', '', (string) file_get_contents($pluginRoot . '/assets/admin.js'));
+    check(!preg_match('/(?<![\w.])confirm\(/', $adminJs) && str_contains($adminJs, 'Motorchk.confirm'), 'admin.js: подтверждение через Motorchk.confirm с откатом');
 
     // admin route smoke
     if (session_status() !== PHP_SESSION_ACTIVE) {
@@ -348,6 +394,24 @@ try {
     check($st === 200, 'layout with csrf');
     $json = json_decode($body, true);
     check(!empty($json['ok']), 'layout json ok');
+
+    // массовое удаление через маршрут: paths[]
+    if ($caps !== null) {
+        $deleteUrl = '/admin-panel/plugins/catalog/gallery/' . $itemA . '/delete';
+        [$st] = capture(static function () use ($config, $deleteUrl): void {
+            (new AdminRouter($config))->dispatchAdmin($deleteUrl);
+        }, 'POST', ['paths' => [$routeFree]]);
+        check($st === 403, 'gallery delete без csrf → 403');
+        [$st, $body] = capture(static function () use ($config, $deleteUrl): void {
+            (new AdminRouter($config))->dispatchAdmin($deleteUrl);
+        }, 'POST', ['_csrf' => $token, 'paths' => [$routeFree, $routeKeep]]);
+        $json = json_decode($body, true);
+        check($st === 200 && !empty($json['ok']), 'gallery delete paths[] → 200', $body);
+        check(($json['deleted'] ?? null) === [$routeFree], 'маршрут: удалён свободный файл', $body);
+        check(isset($json['kept'][$routeKeep]) && str_contains((string) ($json['message'] ?? ''), 'item-b'), 'маршрут: используемый оставлен, страница в message', $body);
+        check(!is_file($site . '/media/' . $routeFree) && is_file($site . '/media/' . $routeKeep), 'маршрут: файлы на диске');
+        check(!in_array($routeFree, array_column($json['images'] ?? [], 'path'), true), 'маршрут: images без удалённых');
+    }
 
 } finally {
     rm($site);

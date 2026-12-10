@@ -6,10 +6,31 @@
     return el.getAttribute('data-csrf') || '';
   }
 
+  // Окно подтверждения ядра (motorchk >= 0.8.10); на старом ядре — браузерный confirm()
+  function ask(o) {
+    if (window.Motorchk && typeof window.Motorchk.confirm === 'function') {
+      return window.Motorchk.confirm(o);
+    }
+    return Promise.resolve(window.confirm([o.title, o.message].filter(Boolean).join('\n\n')));
+  }
+
+  function notify(message, type) {
+    var t = window.Motorchk && window.Motorchk.toast;
+    if (t && typeof t.show === 'function') {
+      t.show(message, type || 'success');
+    } else if (type === 'error') {
+      window.alert(message);
+    }
+  }
+
   function postForm(url, data, token) {
     var body = new FormData();
     Object.keys(data).forEach(function (k) {
-      body.append(k, data[k]);
+      if (Array.isArray(data[k])) {
+        data[k].forEach(function (v) { body.append(k + '[]', v); });
+      } else {
+        body.append(k, data[k]);
+      }
     });
     body.append('_csrf', token);
     return fetch(url, {
@@ -27,33 +48,80 @@
     });
   }
 
+  function selection(root) {
+    if (!root.__selected) root.__selected = [];
+    return root.__selected;
+  }
+
+  function updateBulk(root) {
+    var picked = selection(root);
+    var n = picked.length;
+    var count = root.querySelector('[data-catalog-count]');
+    var del = root.querySelector('[data-catalog-delete-selected]');
+    var clear = root.querySelector('[data-catalog-clear]');
+    var bulk = root.querySelector('[data-catalog-bulk]');
+    if (count) count.textContent = 'Выбрано: ' + n;
+    if (del) {
+      del.textContent = 'Удалить выбранные (' + n + ')';
+      del.disabled = n === 0;
+    }
+    if (clear) clear.disabled = n === 0;
+    if (bulk) bulk.hidden = root.querySelectorAll('[data-catalog-list] [data-path]').length === 0;
+    root.querySelectorAll('[data-catalog-list] [data-path]').forEach(function (li) {
+      var on = picked.indexOf(li.getAttribute('data-path')) !== -1;
+      li.classList.toggle('is-selected', on);
+      var box = li.querySelector('[data-catalog-pick]');
+      if (box) box.checked = on;
+    });
+  }
+
   function renderGallery(root, images) {
     var list = root.querySelector('[data-catalog-list]');
     if (!list) return;
+    var paths = (images || []).map(function (item) { return item.path; });
+    root.__selected = selection(root).filter(function (p) { return paths.indexOf(p) !== -1; });
     list.innerHTML = '';
     (images || []).forEach(function (item, i) {
       var li = document.createElement('li');
       li.className = 'cat-gallery__item' + (i === 0 ? ' is-primary' : '');
       li.draggable = true;
       li.setAttribute('data-path', item.path);
-      li.innerHTML =
-        '<img src="' +
-        item.thumb_url +
-        '" alt="" width="96" height="96" loading="lazy">' +
-        '<div class="cat-gallery__actions">' +
-        '<button type="button" class="mc-btn mc-btn--quiet" data-catalog-primary title="Сделать главным">★</button>' +
-        '<button type="button" class="mc-btn mc-btn--quiet mc-btn--danger-text" data-catalog-delete title="Убрать">×</button>' +
-        '</div>';
+      var img = document.createElement('img');
+      img.src = item.thumb_url;
+      img.alt = '';
+      img.width = 96;
+      img.height = 96;
+      img.loading = 'lazy';
+      img.draggable = false;
+      var label = document.createElement('label');
+      label.className = 'cat-gallery__pick';
+      label.title = 'Выбрать';
+      var box = document.createElement('input');
+      box.type = 'checkbox';
+      box.setAttribute('data-catalog-pick', '');
+      box.setAttribute('aria-label', 'Выбрать фото ' + (i + 1));
+      label.appendChild(box);
+      li.appendChild(img);
+      li.appendChild(label);
       list.appendChild(li);
     });
     var empty = root.querySelector('[data-catalog-empty]');
     if (empty) empty.hidden = (images || []).length > 0;
+    updateBulk(root);
   }
 
   function galleryOrder(root) {
     return Array.prototype.map.call(root.querySelectorAll('[data-catalog-list] [data-path]'), function (el) {
       return el.getAttribute('data-path');
     });
+  }
+
+  function togglePick(root, path, on) {
+    var picked = selection(root);
+    var at = picked.indexOf(path);
+    if (on && at === -1) picked.push(path);
+    if (!on && at !== -1) picked.splice(at, 1);
+    updateBulk(root);
   }
 
   function bindGallery(root) {
@@ -63,8 +131,15 @@
     var setStatus = function (t) {
       if (status) status.textContent = t || '';
     };
+    var busy = false;
 
     root.addEventListener('change', function (ev) {
+      var pick = ev.target.closest('[data-catalog-pick]');
+      if (pick) {
+        var li = pick.closest('[data-path]');
+        if (li) togglePick(root, li.getAttribute('data-path'), pick.checked);
+        return;
+      }
       var input = ev.target.closest('[data-catalog-upload]');
       if (!input || !input.files || !input.files.length) return;
       var files = Array.prototype.slice.call(input.files);
@@ -96,32 +171,47 @@
     });
 
     root.addEventListener('click', function (ev) {
-      var primary = ev.target.closest('[data-catalog-primary]');
-      var del = ev.target.closest('[data-catalog-delete]');
-      var item = ev.target.closest('[data-path]');
-      if (!item) return;
-      var path = item.getAttribute('data-path');
-      if (primary) {
-        setStatus('Сохранение…');
-        postForm(root.getAttribute('data-primary-url'), { path: path }, csrf(root))
-          .then(function (j) {
-            renderGallery(root, j.images);
-            setStatus('Главный кадр обновлён');
-          })
-          .catch(function (err) { setStatus(err.message); });
+      // клик по самой картинке — тоже выбор
+      var img = ev.target.closest('.cat-gallery__item img');
+      if (img) {
+        var li = img.closest('[data-path]');
+        var path = li.getAttribute('data-path');
+        togglePick(root, path, selection(root).indexOf(path) === -1);
+        return;
       }
-      if (del) {
-        if (!window.confirm('Убрать изображение из галереи? Файлы на диске не удаляются без отдельного подтверждения.')) {
-          return;
-        }
+      if (ev.target.closest('[data-catalog-clear]')) {
+        root.__selected = [];
+        updateBulk(root);
+        return;
+      }
+      if (!ev.target.closest('[data-catalog-delete-selected]')) return;
+      var paths = selection(root).slice();
+      if (!paths.length || busy) return;
+      var n = paths.length;
+      ask({
+        title: n === 1 ? 'Удалить фото?' : 'Удалить выбранные фото (' + n + ')?',
+        message: 'Фото уберутся из галереи этой страницы. Файлы удалятся с диска, если больше нигде не используются; нужные другим страницам останутся.',
+        confirmText: 'Удалить',
+        danger: true,
+      }).then(function (yes) {
+        if (!yes) return;
+        busy = true;
         setStatus('Удаление…');
-        postForm(root.getAttribute('data-delete-url'), { path: path, delete_files: '0' }, csrf(root))
+        return postForm(root.getAttribute('data-delete-url'), { paths: paths }, csrf(root))
           .then(function (j) {
+            root.__selected = [];
             renderGallery(root, j.images);
-            setStatus('Убрано из галереи');
+            var message = j.message || 'Удалено';
+            setStatus(message);
+            var keptAny = j.kept && Object.keys(j.kept).length > 0;
+            notify(message, keptAny ? 'info' : 'success');
           })
-          .catch(function (err) { setStatus(err.message); });
-      }
+          .catch(function (err) {
+            setStatus(err.message);
+            notify(err.message, 'error');
+          })
+          .then(function () { busy = false; });
+      });
     });
 
     var dragEl = null;
@@ -131,16 +221,18 @@
       dragEl = item;
       item.classList.add('is-dragging');
       ev.dataTransfer.effectAllowed = 'move';
+      try { ev.dataTransfer.setData('text/plain', item.getAttribute('data-path')); } catch (e) { /* IE */ }
     });
     root.addEventListener('dragend', function () {
       if (dragEl) dragEl.classList.remove('is-dragging');
       dragEl = null;
     });
     root.addEventListener('dragover', function (ev) {
+      if (!dragEl) return;
       ev.preventDefault();
       var item = ev.target.closest('.cat-gallery__item');
       var list = root.querySelector('[data-catalog-list]');
-      if (!dragEl || !list) return;
+      if (!list) return;
       if (item && item !== dragEl) {
         var rect = item.getBoundingClientRect();
         var before = ev.clientX < rect.left + rect.width / 2;
@@ -148,8 +240,8 @@
       }
     });
     root.addEventListener('drop', function (ev) {
-      ev.preventDefault();
       if (!dragEl) return;
+      ev.preventDefault();
       setStatus('Сохранение порядка…');
       postForm(
         root.getAttribute('data-reorder-url'),
@@ -162,6 +254,8 @@
         })
         .catch(function (err) { setStatus(err.message); });
     });
+
+    updateBulk(root);
   }
 
   function collectLayout(board) {
@@ -214,7 +308,7 @@
         { layout: JSON.stringify(collectLayout(board)) },
         csrf(board)
       ).catch(function (err) {
-        window.alert(err.message || 'Не удалось сохранить порядок');
+        notify(err.message || 'Не удалось сохранить порядок', 'error');
       });
     });
 
@@ -229,7 +323,7 @@
         csrf(board)
       ).catch(function (err) {
         box.checked = !box.checked;
-        window.alert(err.message || 'Не удалось изменить публикацию');
+        notify(err.message || 'Не удалось изменить публикацию', 'error');
       });
     });
   }

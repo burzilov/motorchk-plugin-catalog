@@ -268,13 +268,20 @@ final class Admin
         $this->plugin->json(['ok' => true, 'images' => $this->gallery->listForPage($page['front_matter'] ?? [])]);
     }
 
+    /**
+     * POST paths[] (или один path): убрать кадры из галереи; файлы удаляются, только если
+     * больше нигде не используются (см. Gallery::remove). В ответе — message для статуса и тоста.
+     */
     public function galleryDelete(PluginRequest $request): void
     {
         $slug = rawurldecode((string) $request->param('slug'));
-        $path = (string) $request->input('path', '');
-        $deleteFiles = !empty($request->input('delete_files'));
+        $paths = $request->input('paths');
+        if (!is_array($paths)) {
+            $one = $request->input('path');
+            $paths = is_string($one) && $one !== '' ? [$one] : [];
+        }
         try {
-            $files = $this->gallery->remove($slug, $path, $deleteFiles);
+            $report = $this->gallery->remove($slug, array_values($paths));
         } catch (\Throwable $e) {
             $this->plugin->jsonError($e->getMessage());
             return;
@@ -282,10 +289,31 @@ final class Admin
         $page = $this->plugin->pages()->load($slug);
         $this->plugin->json([
             'ok' => true,
-            'deleted_files' => $deleteFiles,
-            'files' => $files,
+            'removed' => $report['removed'],
+            'deleted' => $report['deleted'],
+            'kept' => $report['kept'] === [] ? new \stdClass() : $report['kept'],
+            'message' => self::deleteMessage($report),
             'images' => $this->gallery->listForPage($page['front_matter'] ?? []),
         ]);
+    }
+
+    /**
+     * @param array{removed: list<string>, deleted: list<string>, kept: array<string, list<string>>} $report
+     */
+    public static function deleteMessage(array $report): string
+    {
+        $n = count($report['removed']);
+        $parts = [$n === 1 ? 'Фото удалено из галереи.' : 'Удалено из галереи: ' . $n . ' фото.'];
+        if ($report['deleted'] !== []) {
+            $parts[] = count($report['deleted']) === $n
+                ? 'Файлы удалены с диска.'
+                : 'Файлы удалены с диска: ' . count($report['deleted']) . '.';
+        }
+        foreach ($report['kept'] as $rel => $pages) {
+            $parts[] = 'Файл ' . basename($rel) . ' оставлен — он нужен на страницах: ' . implode(', ', $pages) . '.';
+        }
+
+        return implode(' ', $parts);
     }
 
     /**
