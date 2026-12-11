@@ -13,6 +13,8 @@ final class Settings
 {
     public const FILE = 'settings.json';
 
+    public const PICKER_CONFIGURATORS = 'configurators';
+
     public const FIELD_TYPES = ['text', 'textarea', 'number', 'url', 'select', 'checkbox'];
 
     /** @var array<string, mixed>|null */
@@ -206,12 +208,21 @@ final class Settings
                     }
                 }
                 $seen[$key] = true;
-                $fields[] = [
+                $item = [
                     'key' => $key,
                     'type' => $type,
                     'label' => $fieldLabel ?? $key,
                     'options' => $options,
                 ];
+                // picker (с 0.2.1): «configurators» — поле выбора из списка необязательной службы configurators
+                if (isset($field['picker'])) {
+                    if ($field['picker'] !== self::PICKER_CONFIGURATORS) {
+                        $errors[] = 'поле «' . $key . '»: неизвестный picker';
+                        continue;
+                    }
+                    $item['picker'] = self::PICKER_CONFIGURATORS;
+                }
+                $fields[] = $item;
             }
 
             $sections[$slug] = [

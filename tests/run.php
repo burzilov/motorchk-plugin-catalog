@@ -567,6 +567,83 @@ try {
     $panelEn = $admin->galleryPanel(['front_matter' => ['slug' => $src . '.en', 'parent' => 'catalog/widgets', 'title' => 'EN']]);
     check(!str_contains($panelEn, 'data-catalog-clone-page'), 'панель: у перевода кнопки нет');
 
+    // ---- 0.2.1: поле «Ссылка на конструктор» — выпадающий список из службы configurators ----
+    $cz = $site . '/plugins/cz-demo';
+    mkdir($cz, 0775, true);
+    file_put_contents($cz . '/plugin.json', json_encode(['id' => 'cz-demo', 'name' => 'CZ demo', 'version' => '1.0.0', 'core' => '>=0.8.0', 'entry' => 'plugin.php', 'provides' => ['configurators']]));
+    file_put_contents($cz . '/plugin.php', "<?php\nreturn static function (PluginContext \$p): void {\n    \$p->provide('configurators', new class {\n        public function configuratorOptions(): array { return [['value' => '/cz/ultra/pads', 'name' => 'ULTRA PRO — Щитки'], ['value' => '/cz/blix/pads', 'name' => 'BLIX PRO — Щитки'], ['value' => '', 'name' => 'bad']]; }\n        public function configuratorFields(): array { return ['customizer']; }\n    });\n};\n");
+    $sj = json_decode((string) file_get_contents($site . '/plugins-data/catalog/settings.json'), true);
+    $sj['sections']['catalog/widgets']['fields'][] = ['key' => 'customizer', 'type' => 'url', 'label' => 'Ссылка на конструктор'];
+    file_put_contents($site . '/plugins-data/catalog/settings.json', json_encode($sj, JSON_UNESCAPED_UNICODE));
+    $writer->updateMeta($src, ['customizer' => '/cz/ultra/pads']);
+    $writer->updateMeta($itemB, ['customizer' => '/cz/old/legacy']);
+    file_put_contents($w . '/item-b.en.md', "---\ntitle: Item B EN\ncustomizer: '/cz/en-only'\n---\n");
+    $editor = static function (string $slug) use ($config): string {
+        [, $body] = capture(static function () use ($config, $slug): void {
+            (new AdminRouter($config))->dispatchAdmin('/admin-panel/pages/' . $slug);
+        });
+        return $body;
+    };
+    $html = $editor($src);
+    check(str_contains($html, '<select id="page_field_customizer"') && !str_contains($html, 'id="page_field_customizer" name="page_field[customizer]" type="url"'), 'конструктор: поле — select, не input type=url');
+    check(preg_match('~<option value=""[^>]*>Без конструктора</option>~u', $html) === 1, 'конструктор: первый пункт «Без конструктора»');
+    check(str_contains($html, '<option value="/cz/ultra/pads" selected>ULTRA PRO — Щитки</option>') && str_contains($html, '<option value="/cz/blix/pads">BLIX PRO — Щитки</option>'), 'конструктор: варианты службы, сохранённое значение выбрано');
+    check(str_contains($html, '<option value="/cz/old/legacy">/cz/old/legacy (нет в списке)</option>') && str_contains($html, '<option value="/cz/en-only">/cz/en-only (нет в списке)</option>'), 'конструктор: сохранённые значения не из списка показаны отдельными пунктами');
+    check(!str_contains($html, 'bad</option>'), 'конструктор: пустое значение службы пропущено');
+    $htmlB = $editor($itemB);
+    check(str_contains($htmlB, '<option value="/cz/old/legacy" selected>/cz/old/legacy (нет в списке)</option>'), 'конструктор: старое значение не из списка выбрано');
+    $htmlA = $editor($itemA);
+    check(preg_match('~<option value="" selected[^>]*>Без конструктора</option>~u', $htmlA) === 1, 'конструктор: без значения выбрано «Без конструктора»');
+
+    // сохранение страницы
+    @session_start();
+    $_SESSION['admin_authenticated'] = true;
+    $token = Csrf::token();
+    $save = static function (string $slug, ?string $value) use ($config, $token, $loader): array {
+        $fm = $loader->loadBySlug($slug, false)['front_matter'];
+        $post = ['_csrf' => $token, 'title' => (string) $fm['title'], 'slug' => Slugifier::leafFromSlug($slug), 'parent' => (string) ($fm['parent'] ?? ''), 'template' => (string) ($fm['template'] ?? 'default'), 'published' => !empty($fm['published']) ? '1' : ''];
+        if ($value !== null) { $post['page_field'] = ['customizer' => $value]; }
+        $_SERVER['HTTP_HX_REQUEST'] = 'true'; // ответ тостом без exit (redirect в CLI завершает процесс)
+        try {
+            return capture(static function () use ($config, $slug): void {
+                (new AdminRouter($config))->dispatchAdmin('/admin-panel/pages/' . $slug);
+            }, 'POST', $post);
+        } finally {
+            unset($_SERVER['HTTP_HX_REQUEST']);
+        }
+    };
+    $val = static fn(string $slug): mixed => $loader->loadBySlug($slug, false)['front_matter']['customizer'] ?? null;
+    [$st, $body] = $save($itemA, '/cz/blix/pads');
+    check($val($itemA) === '/cz/blix/pads', 'сохранение: значение из списка записано', $st . ' ' . substr(strip_tags($body), 0, 200));
+    [$st] = $save($itemA, '');
+    check($val($itemA) === '', 'сохранение: «Без конструктора» — пустое значение');
+    [$st, $body] = $save($itemA, '/cz/hack/x');
+    check($val($itemA) === '' && $st !== 302, 'сохранение: чужое значение отклонено', $st . ' ' . substr(strip_tags($body), 0, 200));
+    [$st] = $save($itemB, '/cz/old/legacy');
+    check($val($itemB) === '/cz/old/legacy', 'сохранение: неизменённое старое значение не из списка сохраняется');
+    [$st] = $save($itemB, '/cz/en-only');
+    check($val($itemB) === '/cz/old/legacy', 'сохранение: значение не из списка с другой страницы не принимается', (string) $val($itemB));
+    [$st] = $save($itemB, '/cz/ultra/pads');
+    check($val($itemB) === '/cz/ultra/pads', 'сохранение: старое значение можно заменить значением из списка');
+
+    // службы нет, но поле помечено picker в настройках: поля нет, значение не трогается
+    rename($cz, $cz . '-off');
+    $sj['sections']['catalog/widgets']['fields'][count($sj['sections']['catalog/widgets']['fields']) - 1]['picker'] = 'configurators';
+    file_put_contents($site . '/plugins-data/catalog/settings.json', json_encode($sj, JSON_UNESCAPED_UNICODE));
+    $html = $editor($src);
+    check(!str_contains($html, 'page_field_customizer'), 'без службы (picker в настройках): поле не показано');
+    [$st] = $save($src, null);
+    check($val($src) === '/cz/ultra/pads', 'без службы: сохранение страницы не стирает значение', (string) $val($src));
+    $sj['sections']['catalog/widgets']['fields'][count($sj['sections']['catalog/widgets']['fields']) - 1]['picker'] = 'other';
+    [$clean, $errors] = Catalog\Settings::validate($sj);
+    check(in_array('поле «customizer»: неизвестный picker', $errors, true), 'настройки: неизвестный picker — ошибка');
+
+    // службы нет и picker не указан: поле как раньше (url)
+    unset($sj['sections']['catalog/widgets']['fields'][count($sj['sections']['catalog/widgets']['fields']) - 1]['picker']);
+    file_put_contents($site . '/plugins-data/catalog/settings.json', json_encode($sj, JSON_UNESCAPED_UNICODE));
+    $html = $editor($src);
+    check(str_contains($html, 'id="page_field_customizer"') && str_contains($html, 'type="url"'), 'без службы и без picker: поле остаётся ссылкой');
+
 } finally {
     rm($site);
 }
