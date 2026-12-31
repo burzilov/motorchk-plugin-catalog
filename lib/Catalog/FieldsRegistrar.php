@@ -61,6 +61,7 @@ final class FieldsRegistrar
                 $this->plugin->registerPageField((string) $key, [
                     'type' => 'select',
                     'label' => $field['label'],
+                    'translatable' => false,
                     'placement' => 'aside',
                     'show_when' => ['section' => $sections],
                     'options' => $picker->options((string) $key, $serviceOptions, $sections),
@@ -71,6 +72,8 @@ final class FieldsRegistrar
             $spec = [
                 'type' => $field['type'],
                 'label' => $field['label'],
+                // с 0.3.0: текст переводится, остальные типы (ссылки, выбор, числа, флажки) — общие с оригиналом
+                'translatable' => in_array($field['type'], ['text', 'textarea'], true),
                 'placement' => 'aside',
                 'show_when' => [
                     'section' => array_values(array_unique($field['sections'])),
